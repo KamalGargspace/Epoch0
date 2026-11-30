@@ -1,0 +1,182 @@
+[
+  {
+    "id": "nm-01",
+    "category": "exact",
+    "form_name": "Rahul Kumar Sharma",
+    "doc_name": "Rahul Kumar Sharma",
+    "expected_band": "MATCH",
+    "harmless_variation": true,
+    "true_mismatch": false
+  },
+  {
+    "id": "nm-02",
+    "category": "case_only",
+    "form_name": "Rahul Kumar Sharma",
+    "doc_name": "RAHUL KUMAR SHARMA",
+    "expected_band": "MATCH",
+    "harmless_variation": true,
+    "true_mismatch": false
+  },
+  {
+    "id": "nm-03",
+    "category": "extra_spaces",
+    "form_name": "Ananya Verma",
+    "doc_name": "  Ananya    Verma  ",
+    "expected_band": "MATCH",
+    "harmless_variation": true,
+    "true_mismatch": false
+  },
+  {
+    "id": "nm-04",
+    "category": "punctuation_and_titles",
+    "form_name": "Dr. Chandra Sekhar",
+    "doc_name": "Mr. Chandra Sekhar",
+    "expected_band": "MATCH",
+    "harmless_variation": true,
+    "true_mismatch": false
+  },
+  {
+    "id": "nm-05",
+    "category": "title_substring_safety",
+    "form_name": "Amrit Pal",
+    "doc_name": "Mr. Amrit Pal",
+    "expected_band": "MATCH",
+    "harmless_variation": true,
+    "true_mismatch": false
+  },
+  {
+    "id": "nm-06",
+    "category": "accents_diacritics",
+    "form_name": "José García",
+    "doc_name": "Jose Garcia",
+    "expected_band": "MATCH",
+    "harmless_variation": true,
+    "true_mismatch": false
+  },
+  {
+    "id": "nm-07",
+    "category": "comma_swap",
+    "form_name": "Rahul Kumar Sharma",
+    "doc_name": "Sharma, Rahul Kumar",
+    "expected_band": "MATCH",
+    "harmless_variation": true,
+    "true_mismatch": false
+  },
+  {
+    "id": "nm-08",
+    "category": "order_swap",
+    "form_name": "Meera Krishnan",
+    "doc_name": "KRISHNAN MEERA",
+    "expected_band": "MATCH",
+    "harmless_variation": true,
+    "true_mismatch": false
+  },
+  {
+    "id": "nm-09",
+    "category": "missing_middle",
+    "form_name": "Rahul Kumar Sharma",
+    "doc_name": "Rahul Sharma",
+    "expected_band": "MATCH",
+    "harmless_variation": true,
+    "true_mismatch": false
+  },
+  {
+    "id": "nm-10",
+    "category": "cultural_alias_mohammed",
+    "form_name": "Mohammed Asif Khan",
+    "doc_name": "Muhammad Asif Khan",
+    "expected_band": "MATCH",
+    "harmless_variation": true,
+    "true_mismatch": false
+  },
+  {
+    "id": "nm-11",
+    "category": "cultural_alias_mohd",
+    "form_name": "Mohammed Tariq",
+    "doc_name": "Mohd Tariq",
+    "expected_band": "MATCH",
+    "harmless_variation": true,
+    "true_mismatch": false
+  },
+  {
+    "id": "nm-12",
+    "category": "initial_only_first_middle",
+    "form_name": "Rahul Kumar Sharma",
+    "doc_name": "R. K. Sharma",
+    "expected_band": "AMBIGUOUS",
+    "harmless_variation": true,
+    "true_mismatch": false
+  },
+  {
+    "id": "nm-13",
+    "category": "initial_only_swapped",
+    "form_name": "Rahul Kumar Sharma",
+    "doc_name": "SHARMA RAHUL K",
+    "expected_band": "AMBIGUOUS",
+    "harmless_variation": true,
+    "true_mismatch": false
+  },
+  {
+    "id": "nm-14",
+    "category": "initial_only_middle",
+    "form_name": "Rahul Kumar Sharma",
+    "doc_name": "Rahul K. Sharma",
+    "expected_band": "AMBIGUOUS",
+    "harmless_variation": true,
+    "true_mismatch": false
+  },
+  {
+    "id": "nm-15",
+    "category": "married_maiden_ambiguous",
+    "form_name": "Anita Desai",
+    "doc_name": "Anita Mehta",
+    "expected_band": "AMBIGUOUS",
+    "harmless_variation": false,
+    "true_mismatch": false
+  },
+  {
+    "id": "nm-16",
+    "category": "single_word_exact",
+    "form_name": "Cher",
+    "doc_name": "CHER",
+    "expected_band": "MATCH",
+    "harmless_variation": true,
+    "true_mismatch": false
+  },
+  {
+    "id": "nm-17",
+    "category": "single_word_vs_full",
+    "form_name": "Anita Desai",
+    "doc_name": "Anita",
+    "expected_band": "AMBIGUOUS",
+    "harmless_variation": true,
+    "true_mismatch": false
+  },
+  {
+    "id": "nm-18",
+    "category": "different_person_1",
+    "form_name": "Rahul Sharma",
+    "doc_name": "Amit Verma",
+    "expected_band": "MISMATCH",
+    "harmless_variation": false,
+    "true_mismatch": true
+  },
+  {
+    "id": "nm-19",
+    "category": "different_person_2",
+    "form_name": "Devika Patel",
+    "doc_name": "Suresh Nair",
+    "expected_band": "MISMATCH",
+    "harmless_variation": false,
+    "true_mismatch": true
+  },
+  {
+    "id": "nm-20",
+    "category": "initials_different_surname",
+    "form_name": "Amit Verma",
+    "doc_name": "R. K. Sharma",
+    "expected_band": "MISMATCH",
+    "harmless_variation": false,
+    "true_mismatch": true
+  }
+]

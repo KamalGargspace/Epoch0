@@ -3,11 +3,17 @@ Pydantic models (request/response schemas) for LoanFlow.
 """
 from __future__ import annotations
 
-from datetime import datetime
+from datetime import date, datetime
 from enum import Enum
 from typing import Any, Dict, List, Optional
 
-from pydantic import BaseModel, EmailStr, Field, field_validator
+from pydantic import BaseModel, Field, field_validator
+
+try:
+    import email_validator as _email_validator  # noqa: F401
+    from pydantic import EmailStr
+except ImportError:  # pragma: no cover - fallback when email-validator is absent
+    EmailStr = str  # type: ignore
 
 
 # ═══════════════════════════════════════════════════════
@@ -42,6 +48,7 @@ class ApplicationStatus(str, Enum):
 class ClaimStatus(str, Enum):
     verified = "VERIFIED"
     contradicted = "CONTRADICTED"
+    unverified = "UNVERIFIED"
     inconclusive = "INCONCLUSIVE"
 
 
@@ -56,6 +63,14 @@ class NameBand(str, Enum):
     match = "MATCH"
     ambiguous = "AMBIGUOUS"
     mismatch = "MISMATCH"
+    inconclusive = "INCONCLUSIVE"
+
+
+class NamePairType(str, Enum):
+    form_vs_id = "FORM_VS_ID"
+    form_vs_tax = "FORM_VS_TAX"
+    form_vs_bank = "FORM_VS_BANK"
+    form_vs_slip = "FORM_VS_SLIP"
 
 
 class OnboardingOutcome(str, Enum):
@@ -63,6 +78,30 @@ class OnboardingOutcome(str, Enum):
     needs_action = "NEEDS_ACTION"
     manual_review = "MANUAL_REVIEW"
     blocked_ineligible = "BLOCKED_INELIGIBLE"
+
+
+class RuleConfig(BaseModel):
+    """Configurable business thresholds for Track 2 deterministic engines."""
+    match_threshold: float = 0.92
+    mismatch_threshold: float = 0.75
+    income_tolerance: float = 0.15
+    min_loan: float = 1000.0
+    max_loan: float = 500000.0
+    min_age: int = 18
+    min_income: float = 0.0
+    extraction_confidence_threshold: float = 0.60
+    salary_math_tolerance: float = 1.0
+    blacklisted_tax_ids: List[str] = Field(
+        default_factory=lambda: [
+            "000000000",
+            "111111111",
+            "999999999",
+            "123456789",
+            "SYNTH00000",
+            "TEST00000",
+            "DUMMY1234A",
+        ]
+    )
 
 
 # ═══════════════════════════════════════════════════════
@@ -100,12 +139,13 @@ class ApplicationFormData(BaseModel):
     @classmethod
     def validate_dob(cls, v: str) -> str:
         try:
-            dob = datetime.strptime(v, "%Y-%m-%d")
-            age = (datetime.now() - dob).days // 365
-            if age < 18:
-                raise ValueError("Applicant must be at least 18 years old.")
+            dob = datetime.strptime(v, "%Y-%m-%d").date()
         except ValueError as exc:
-            raise ValueError(str(exc)) from exc
+            raise ValueError("Invalid date_of_birth format; expected YYYY-MM-DD.") from exc
+        today = date.today()
+        age = today.year - dob.year - ((today.month, today.day) < (dob.month, dob.day))
+        if age < 18:
+            raise ValueError("Applicant must be at least 18 years old.")
         return v
 
 
@@ -161,28 +201,42 @@ class Claim(BaseModel):
 
 class RiskIndicator(BaseModel):
     indicator_type: str
+    code: Optional[str] = None
     severity: RiskSeverity
     description: str
     source: Optional[str] = None
+    source_doc_id: Optional[str] = None
+    field: Optional[str] = None
 
 
 class NameCheckResult(BaseModel):
-    pair: str                     # e.g. "Form vs Photo ID"
+    pair: str                     # e.g. "Form vs photo_id"
+    pair_type: Optional[str] = None  # e.g. "FORM_VS_ID"
+    doc_type: Optional[str] = None
+    document_id: Optional[str] = None
     form_name: str
     document_name: str
     score: float
     band: NameBand
+    severity: Optional[RiskSeverity] = None
     reason_codes: List[str] = []
+    details: Optional[Dict[str, Any]] = None
     ai_recommendation: Optional[str] = None
 
 
 class FinancialCheckResult(BaseModel):
     declared_annual_income: float
+    declared_income: Optional[float] = None
     salary_slip_annual: Optional[float] = None
+    extracted_net_income: Optional[float] = None
     bank_credits_annual: Optional[float] = None
     tolerance_pct: float = 15.0
+    tolerance: float = 0.15
+    calculated_difference: Optional[float] = None
     status: ClaimStatus
     discrepancy_pct: Optional[float] = None
+    reason_codes: List[str] = []
+    source_document_ids: List[str] = []
     note: str = ""
 
 

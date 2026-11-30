@@ -8,14 +8,37 @@ import base64
 import io
 import json
 import re
-from difflib import SequenceMatcher
 from typing import Any, Optional
 
-import boto3
-from langchain.tools import tool
+try:
+    import boto3
+except ImportError:  # pragma: no cover
+    boto3 = None  # type: ignore
+
+try:
+    from langchain.tools import tool
+except ImportError:  # pragma: no cover
+    def tool(fn):  # type: ignore
+        fn.invoke = lambda arg: fn(arg)  # type: ignore
+        return fn
 
 from backend.core.config import get_settings
-from backend.db.s3 import download_document_bytes
+from backend.engines import (
+    build_claims_table,
+    build_rule_config,
+    check_document_completeness,
+    compare_name_pair,
+    evaluate_document_signals,
+    evaluate_financial_consistency,
+    evaluate_identity_consistency,
+    normalize_name,
+)
+
+try:
+    from backend.db.s3 import download_document_bytes
+except ImportError:  # pragma: no cover
+    def download_document_bytes(s3_key: str) -> bytes:  # type: ignore
+        raise RuntimeError("S3 client dependencies are not installed.")
 
 settings = get_settings()
 
@@ -307,52 +330,23 @@ def research_employer_and_public_records(input_json: str) -> str:
 
 
 # ═══════════════════════════════════════════════════════
-#  Tool 3: Claim Checker (Rules Engine)
+#  Tool 3: Claim Checker (Rules Engine — Track 2)
 # ═══════════════════════════════════════════════════════
 
 def _normalize_name(name: str) -> str:
-    """Normalize a name for comparison."""
-    name = name.lower().strip()
-    # Remove titles
-    for title in ["mr.", "mrs.", "ms.", "dr.", "prof.", "mr", "mrs", "ms", "dr"]:
-        name = name.replace(title, "")
-    # Remove punctuation except spaces
-    name = re.sub(r"[^\w\s]", " ", name)
-    name = re.sub(r"\s+", " ", name).strip()
-    return name
+    """Normalize a name for comparison using Track 2 identity engine."""
+    return normalize_name(name)
 
 
 def _name_similarity(a: str, b: str) -> float:
-    """
-    Hybrid name similarity: combines token-set ratio and Jaro-Winkler.
-    Returns 0.0 – 1.0.
-    """
-    from difflib import SequenceMatcher
-
-    a_norm = _normalize_name(a)
-    b_norm = _normalize_name(b)
-
-    # Token sort ratio
-    a_tokens = sorted(a_norm.split())
-    b_tokens = sorted(b_norm.split())
-    a_sorted = " ".join(a_tokens)
-    b_sorted = " ".join(b_tokens)
-    token_sort = SequenceMatcher(None, a_sorted, b_sorted).ratio()
-
-    # Jaro-Winkler (manual approximation using jellyfish if available)
-    try:
-        import jellyfish
-        jw = jellyfish.jaro_winkler_similarity(a_norm, b_norm)
-    except ImportError:
-        jw = SequenceMatcher(None, a_norm, b_norm).ratio()
-
-    return round(0.6 * token_sort + 0.4 * jw, 4)
+    """Hybrid name similarity using Track 2 identity engine."""
+    return compare_name_pair(a, b)["score"]
 
 
 def _band_name(score: float) -> dict:
-    if score >= 0.92:
+    if score >= settings.MATCH_THRESHOLD:
         return {"band": "MATCH", "severity": "info"}
-    elif score >= 0.75:
+    elif score >= settings.MISMATCH_THRESHOLD:
         return {"band": "AMBIGUOUS", "severity": "medium"}
     else:
         return {"band": "MISMATCH", "severity": "high"}
@@ -361,11 +355,12 @@ def _band_name(score: float) -> dict:
 @tool
 def check_claims(input_json: str) -> str:
     """
-    Runs the deterministic rules engine to verify all claims.
+    Runs the deterministic Track 2 rules engine to verify all claims.
 
     Input JSON keys:
       - form_data: dict (applicant-submitted data)
       - extractions: dict  keyed by doc_type, each with extracted fields
+      - documents_meta: optional list of document metadata dicts
 
     Returns a full claims table as JSON.
     """
@@ -373,172 +368,56 @@ def check_claims(input_json: str) -> str:
         data = json.loads(input_json)
         form: dict = data["form_data"]
         extractions: dict = data["extractions"]
+        documents_meta: list = data.get("documents_meta") or [
+            {"doc_type": k, "_id": v.get("document_id", k)}
+            for k, v in extractions.items()
+            if isinstance(v, dict)
+        ]
     except (json.JSONDecodeError, KeyError) as exc:
         return json.dumps({"error": f"Invalid input: {exc}"})
 
-    claims = []
-    risk_indicators = []
-    name_checks = []
-
-    # ── Name checks ────────────────────────────────────────────
-    name_pairs = {
-        "photo_id":       extractions.get("photo_id", {}).get("full_name"),
-        "tax_id":         extractions.get("tax_id", {}).get("full_name"),
-        "bank_statement": extractions.get("bank_statement", {}).get("account_holder_name"),
-        "salary_slip":    extractions.get("salary_slip", {}).get("employee_name"),
-    }
-    form_name = form.get("full_name", "")
-
-    for doc_type, doc_name in name_pairs.items():
-        if doc_name is None:
-            name_checks.append({
-                "pair": f"Form vs {doc_type}",
-                "form_name": form_name,
-                "document_name": "N/A",
-                "score": 0.0,
-                "band": "INCONCLUSIVE",
-                "reason_codes": ["DOCUMENT_FIELD_MISSING"],
-            })
-            continue
-
-        score = _name_similarity(form_name, doc_name)
-        band_info = _band_name(score)
-        reason_codes = []
-
-        norm_form = _normalize_name(form_name)
-        norm_doc = _normalize_name(doc_name)
-
-        # Classify reason
-        if band_info["band"] == "MATCH":
-            if norm_form == norm_doc:
-                reason_codes.append("EXACT")
-            elif sorted(norm_form.split()) == sorted(norm_doc.split()):
-                reason_codes.append("ORDER_SWAP")
-            elif all(t[0] in norm_form for t in norm_doc.split() if len(t) > 1):
-                reason_codes.append("MISSING_MIDDLE")
-            else:
-                reason_codes.append("CASE_ONLY")
-        elif band_info["band"] == "AMBIGUOUS":
-            reason_codes.append("AMBIGUOUS_VARIATION")
-        else:
-            reason_codes.append("DIFFERENT_PERSON")
-
-        name_checks.append({
-            "pair": f"Form vs {doc_type}",
-            "form_name": form_name,
-            "document_name": doc_name,
-            "score": score,
-            "band": band_info["band"],
-            "severity": band_info["severity"],
-            "reason_codes": reason_codes,
-        })
-
-        if band_info["band"] != "MATCH" and band_info["band"] != "INCONCLUSIVE":
-            risk_indicators.append({
-                "indicator_type": "NAME_DISCREPANCY",
-                "severity": band_info["severity"],
-                "description": f"Name on {doc_type} differs from form ({score:.2f} similarity).",
-                "source": doc_type,
-            })
-
-    # ── Tax ID check ───────────────────────────────────────────
-    form_tax_id = form.get("tax_id", "").strip().upper()
-    tax_id_statuses = []
-
-    for doc_type in ("tax_id", "photo_id", "salary_slip"):
-        doc_tax = extractions.get(doc_type, {}).get("tax_id_number") or extractions.get(doc_type, {}).get("tax_id_on_slip")
-        if doc_tax:
-            doc_tax = doc_tax.strip().upper()
-            matches = form_tax_id == doc_tax
-            tax_id_statuses.append({
-                "doc_type": doc_type,
-                "matches": matches,
-                "doc_value": f"****{doc_tax[-4:]}",
-            })
-            if not matches:
-                risk_indicators.append({
-                    "indicator_type": "TAX_ID_MISMATCH",
-                    "severity": "high",
-                    "description": f"Tax ID on {doc_type} does not match form.",
-                    "source": doc_type,
-                })
-
-    tax_id_claim_status = (
-        "VERIFIED" if tax_id_statuses and all(s["matches"] for s in tax_id_statuses)
-        else "CONTRADICTED" if any(not s["matches"] for s in tax_id_statuses)
-        else "INCONCLUSIVE"
+    cfg = build_rule_config(settings=settings)
+    completeness = check_document_completeness(documents_meta)
+    identity = evaluate_identity_consistency(
+        form,
+        extractions,
+        documents_meta=documents_meta,
+        config=cfg,
     )
-    claims.append({
-        "claim_type": "TAX_ID",
-        "claimed_value": f"****{form_tax_id[-4:]}",
-        "status": tax_id_claim_status,
-        "evidence": tax_id_statuses,
-        "rule_result": f"Checked against {len(tax_id_statuses)} document(s).",
-    })
-
-    # ── Income / Financial check ────────────────────────────────
-    declared_annual = form.get("declared_annual_income", 0)
-    salary_net = extractions.get("salary_slip", {}).get("net_salary")
-    salary_gross = extractions.get("salary_slip", {}).get("gross_salary")
-    bank_credits = extractions.get("bank_statement", {}).get("total_credits")
-
-    income_check = {
-        "declared_annual_income": declared_annual,
-        "salary_slip_annual": None,
-        "bank_credits_annual": None,
-        "tolerance_pct": 15.0,
-        "status": "INCONCLUSIVE",
-        "note": "",
-    }
-
-    if salary_net is not None:
-        salary_annual = salary_net * 12
-        income_check["salary_slip_annual"] = salary_annual
-        discrepancy_pct = abs(declared_annual - salary_annual) / max(salary_annual, 1) * 100
-        income_check["discrepancy_pct"] = round(discrepancy_pct, 2)
-        if discrepancy_pct <= 15.0:
-            income_check["status"] = "VERIFIED"
-            income_check["note"] = f"Declared income within {discrepancy_pct:.1f}% of salary slip."
-        else:
-            income_check["status"] = "CONTRADICTED"
-            income_check["note"] = f"Declared income differs by {discrepancy_pct:.1f}% from salary slip (>15% threshold)."
-            risk_indicators.append({
-                "indicator_type": "INCOME_MISMATCH",
-                "severity": "high",
-                "description": f"Declared annual income ({declared_annual:,.0f}) differs by {discrepancy_pct:.1f}% from salary slip ({salary_annual:,.0f}).",
-                "source": "salary_slip",
-            })
-
-    if bank_credits is not None:
-        income_check["bank_credits_annual"] = bank_credits
-
-    # Salary math check: Gross - Deductions = Net
-    gross = extractions.get("salary_slip", {}).get("gross_salary")
-    deductions = extractions.get("salary_slip", {}).get("total_deductions")
-    net = extractions.get("salary_slip", {}).get("net_salary")
-    if gross is not None and deductions is not None and net is not None:
-        expected_net = gross - deductions
-        if abs(expected_net - net) > 1.0:  # allow £1 rounding
-            risk_indicators.append({
-                "indicator_type": "SALARY_MATH_ERROR",
-                "severity": "medium",
-                "description": f"Salary slip math error: {gross} - {deductions} ≠ {net} (expected {expected_net:.2f}).",
-                "source": "salary_slip",
-            })
-
-    claims.append({
-        "claim_type": "INCOME",
-        "claimed_value": str(declared_annual),
-        "status": income_check["status"],
-        "evidence": [],
-        "financial_detail": income_check,
-    })
+    financial = evaluate_financial_consistency(
+        form,
+        extractions,
+        documents_meta=documents_meta,
+        config=cfg,
+    )
+    signals = evaluate_document_signals(
+        documents_meta=documents_meta,
+        extractions=extractions,
+        identity_result=identity,
+        financial_result=financial,
+        config=cfg,
+    )
+    claims = build_claims_table(
+        form,
+        completeness_result=completeness,
+        identity_result=identity,
+        financial_result=financial,
+        documents_meta=documents_meta,
+        extractions=extractions,
+    )
 
     return json.dumps({
-        "name_checks": name_checks,
-        "income_check": income_check,
+        "name_checks": identity["name_checks"],
+        "dob_check": identity["dob_check"],
+        "tax_id_check": identity["tax_id_check"],
+        "income_check": financial,
         "claims": claims,
-        "risk_indicators": risk_indicators,
+        "risk_indicators": signals["signals"],
+        "signals_summary": {
+            "has_low_confidence": signals["has_low_confidence"],
+            "has_salary_math_error": signals["has_salary_math_error"],
+            "has_pdf_anomaly": signals["has_pdf_anomaly"],
+        },
     })
 
 

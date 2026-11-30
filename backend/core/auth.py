@@ -90,12 +90,16 @@ async def require_reviewer(current_user=Depends(get_current_user)):
 # ─────────────────────────── Hashing utils ───────────────────────────────────
 
 def hash_tax_id(tax_id: str, salt: str) -> str:
-    """Salted SHA-256 hash of a Tax ID for duplicate detection."""
-    return hmac.new(salt.encode(), tax_id.encode(), hashlib.sha256).hexdigest()
+    """Salted HMAC-SHA256 hash of a normalized Tax ID for duplicate detection."""
+    import re
+    normalized = re.sub(r"[\s\-]+", "", (tax_id or "").strip()).upper()
+    return hmac.new(salt.encode("utf-8"), normalized.encode("utf-8"), hashlib.sha256).hexdigest()
 
 
 def mask_tax_id(tax_id: str) -> str:
-    """Returns last 4 chars of a Tax ID, rest masked."""
-    if len(tax_id) <= 4:
+    """Returns last 4 chars of a normalized Tax ID, rest masked."""
+    import re
+    normalized = re.sub(r"[\s\-]+", "", (tax_id or "").strip()).upper()
+    if len(normalized) <= 4:
         return "****"
-    return "*" * (len(tax_id) - 4) + tax_id[-4:]
+    return "*" * (len(normalized) - 4) + normalized[-4:]

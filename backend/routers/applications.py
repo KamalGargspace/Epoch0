@@ -12,7 +12,7 @@ from bson import ObjectId
 from fastapi import APIRouter, Depends, File, Form, HTTPException, UploadFile, status
 from motor.motor_asyncio import AsyncIOMotorDatabase
 
-from backend.core.auth import get_current_user
+from backend.core.auth import get_current_user, hash_tax_id, mask_tax_id
 from backend.core.config import Settings, get_settings
 from backend.db.mongo import get_db
 from backend.db.s3 import upload_document
@@ -55,14 +55,16 @@ async def submit_application(
             detail="You already have an active application. Please wait for it to be reviewed.",
         )
 
-    # Hash Tax ID for duplicate detection (without storing plaintext)
-    tax_id_hash = hashlib.sha256(body.tax_id.encode()).hexdigest()
+    # Hash Tax ID via server-side HMAC-SHA256 for duplicate detection (never log raw Tax ID)
+    tax_id_hash = hash_tax_id(body.tax_id, settings.TAX_ID_HMAC_SECRET)
+    masked_tax = mask_tax_id(body.tax_id)
 
     application_doc = {
         "applicant_id": applicant_id,
         "applicant_email": current_user["email"],
         "applicant_name": current_user["name"],
         "form_data": body.model_dump(),
+        "masked_tax_id": masked_tax,
         "tax_id_hash": tax_id_hash,
         "status": ApplicationStatus.submitted.value,
         "created_at": datetime.now(timezone.utc),
