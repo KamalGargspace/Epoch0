@@ -1,8 +1,10 @@
 import { BrowserRouter, Navigate, Route, Routes } from 'react-router-dom';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { AuthProvider, ROLE_DEFAULT_ROUTE, useAuth } from './context/AuthContext';
+import { ThemeProvider } from './context/ThemeContext';
 import { Navbar } from './components/common/Navbar';
 import { RoleGuard } from './components/common/RoleGuard';
+import { LoginPage } from './pages/LoginPage';
 import { ApplyPage } from './pages/ApplyPage';
 import { ApplicationsListPage } from './pages/ApplicationsListPage';
 import { ApplicationDetailPage } from './pages/ApplicationDetailPage';
@@ -22,31 +24,47 @@ const queryClient = new QueryClient({
 function HomeRedirect() {
   const { user, loading } = useAuth();
   if (loading) return null;
-  const target = ROLE_DEFAULT_ROUTE[user?.role] || '/apply';
+  if (!user) return <Navigate to="/login" replace />;
+  const target = ROLE_DEFAULT_ROUTE[user.role] || '/apply';
   return <Navigate to={target} replace />;
 }
 
 export function AppRoutes() {
   return (
-    <div className="min-h-screen bg-slate-50">
+    <div className="min-h-screen bg-slate-50 text-slate-900 transition-colors duration-200 dark:bg-slate-950 dark:text-slate-100">
       <Navbar />
       <main className="px-4 py-6 sm:px-6">
         <Routes>
           <Route path="/" element={<HomeRedirect />} />
+          <Route path="/login" element={<LoginPage />} />
           <Route
             path="/apply"
             element={
-              <RoleGuard allowedRoles={['applicant', 'officer', 'admin']}>
+              <RoleGuard allowedRoles={['applicant', 'reviewer', 'admin']}>
                 <ApplyPage />
               </RoleGuard>
             }
           />
-          <Route path="/applications" element={<ApplicationsListPage />} />
-          <Route path="/applications/:id" element={<ApplicationDetailPage />} />
+          <Route
+            path="/applications"
+            element={
+              <RoleGuard allowedRoles={['applicant', 'reviewer', 'admin']}>
+                <ApplicationsListPage />
+              </RoleGuard>
+            }
+          />
+          <Route
+            path="/applications/:id"
+            element={
+              <RoleGuard allowedRoles={['applicant', 'reviewer', 'admin']}>
+                <ApplicationDetailPage />
+              </RoleGuard>
+            }
+          />
           <Route
             path="/review"
             element={
-              <RoleGuard allowedRoles={['officer', 'reviewer', 'admin']}>
+              <RoleGuard allowedRoles={['reviewer', 'admin']}>
                 <ReviewQueuePage />
               </RoleGuard>
             }
@@ -54,7 +72,7 @@ export function AppRoutes() {
           <Route
             path="/review/:taskId"
             element={
-              <RoleGuard allowedRoles={['officer', 'reviewer', 'admin']}>
+              <RoleGuard allowedRoles={['reviewer', 'admin']}>
                 <CaseComparePage />
               </RoleGuard>
             }
@@ -62,7 +80,7 @@ export function AppRoutes() {
           <Route
             path="/admin"
             element={
-              <RoleGuard allowedRoles={['admin']}>
+              <RoleGuard allowedRoles={['reviewer', 'admin']}>
                 <AdminPage />
               </RoleGuard>
             }
@@ -76,12 +94,14 @@ export function AppRoutes() {
 
 export default function App() {
   return (
-    <QueryClientProvider client={queryClient}>
-      <AuthProvider>
-        <BrowserRouter>
-          <AppRoutes />
-        </BrowserRouter>
-      </AuthProvider>
-    </QueryClientProvider>
+    <ThemeProvider>
+      <QueryClientProvider client={queryClient}>
+        <AuthProvider>
+          <BrowserRouter>
+            <AppRoutes />
+          </BrowserRouter>
+        </AuthProvider>
+      </QueryClientProvider>
+    </ThemeProvider>
   );
 }

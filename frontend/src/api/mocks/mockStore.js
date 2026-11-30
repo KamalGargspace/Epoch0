@@ -1,15 +1,10 @@
 import { DEMO_PRESETS, DEMO_USERS } from './presets';
 import { REQUIRED_DOC_TYPES } from '../../schemas/applicationSchema';
 
-const STORAGE_KEY = 'loanflow_mock_db_v1';
+const STORAGE_KEY = 'loanflow_mock_db_v2';
 const ROLE_KEY = 'loanflow_demo_role_v1';
 
-const MOCK_EMPLOYERS = [
-  'northwind logistics ltd',
-  'apex cloud systems',
-  'bluepeak analytics',
-  'horizon retail group',
-];
+const MOCK_EMPLOYERS = ['microsoft', 'infosys', 'northwind logistics ltd', 'bluepeak analytics'];
 
 function simpleHash(input) {
   let h = 2166136261;
@@ -22,8 +17,8 @@ function simpleHash(input) {
 
 function maskTaxId(taxId = '') {
   const clean = taxId.trim();
-  if (clean.length <= 4) return 'XXXX';
-  return `${'X'.repeat(clean.length - 4)}${clean.slice(-4)}`;
+  if (clean.length <= 4) return '****';
+  return `${'*'.repeat(clean.length - 4)}${clean.slice(-4)}`;
 }
 
 function normalizeTokens(name = '') {
@@ -38,18 +33,18 @@ function normalizeTokens(name = '') {
 
 function scoreNamePair(formName, docName) {
   if (!docName) {
-    return { similarityScore: 0, band: 'INCONCLUSIVE', reasonCodes: ['MISSING_DOCUMENT'], aiRecommendation: null };
+    return { score: 0, band: 'INCONCLUSIVE', reason_codes: ['DOCUMENT_FIELD_MISSING'], ai_recommendation: null };
   }
   const f = normalizeTokens(formName);
   const d = normalizeTokens(docName);
   if (formName.trim() === docName.trim()) {
-    return { similarityScore: 1.0, band: 'MATCH', reasonCodes: ['EXACT'], aiRecommendation: null };
+    return { score: 1.0, band: 'MATCH', reason_codes: ['EXACT'], ai_recommendation: null };
   }
   if (f.join(' ') === d.join(' ')) {
-    return { similarityScore: 0.98, band: 'MATCH', reasonCodes: ['CASE_ONLY'], aiRecommendation: null };
+    return { score: 0.98, band: 'MATCH', reason_codes: ['CASE_ONLY'], ai_recommendation: null };
   }
   if (f.slice().sort().join(' ') === d.slice().sort().join(' ')) {
-    return { similarityScore: 0.95, band: 'MATCH', reasonCodes: ['ORDER_SWAP'], aiRecommendation: null };
+    return { score: 0.95, band: 'MATCH', reason_codes: ['ORDER_SWAP'], ai_recommendation: null };
   }
   const fLast = f[f.length - 1];
   const dLast = d[d.length - 1];
@@ -61,13 +56,11 @@ function scoreNamePair(formName, docName) {
 
   if (sameInitials) {
     return {
-      similarityScore: 0.84,
+      score: 0.84,
       band: 'AMBIGUOUS',
-      reasonCodes: ['INITIAL_ONLY', 'ORDER_SWAP'],
-      aiRecommendation: {
-        verdict: 'LIKELY_SAME',
-        note: 'Initials and surname align with form name; confirm via human review.',
-      },
+      reason_codes: ['AMBIGUOUS_VARIATION'],
+      ai_recommendation: 'LIKELY_SAME',
+      ai_reasoning: 'Initials and surname align with form name; confirm via human review.',
     };
   }
 
@@ -75,338 +68,337 @@ function scoreNamePair(formName, docName) {
   const ratio = shared / Math.max(f.length, d.length, 1);
   if (ratio >= 0.75) {
     return {
-      similarityScore: Number(ratio.toFixed(2)),
+      score: Number(ratio.toFixed(2)),
       band: 'AMBIGUOUS',
-      reasonCodes: ['PARTIAL_OVERLAP'],
-      aiRecommendation: {
-        verdict: 'UNCERTAIN',
-        note: 'Partial token match detected; reviewer confirmation recommended.',
-      },
+      reason_codes: ['AMBIGUOUS_VARIATION'],
+      ai_recommendation: 'UNCERTAIN',
+      ai_reasoning: 'Partial token match detected; reviewer confirmation recommended.',
     };
   }
 
   return {
-    similarityScore: Number(Math.max(0.22, ratio).toFixed(2)),
+    score: Number(Math.max(0.22, ratio).toFixed(2)),
     band: 'MISMATCH',
-    reasonCodes: ['DIFFERENT_PERSON'],
-    aiRecommendation: null,
+    reason_codes: ['DIFFERENT_PERSON'],
+    ai_recommendation: null,
   };
 }
 
-function evaluatePipeline(app, existingApps, config) {
-  const startTs = Date.now();
+function evaluatePipeline(app, existingApps) {
   const docs = app.documents || [];
-  const docMap = Object.fromEntries(docs.map((d) => [d.docType, d]));
+  const docMap = Object.fromEntries(docs.map((d) => [d.doc_type, d]));
   const missingDocs = REQUIRED_DOC_TYPES.filter((dt) => !docMap[dt]);
 
-  const taxIdHash = simpleHash(`salt:${app.applicantDetails.rawTaxId || app.applicantDetails.maskedTaxId}`);
+  const taxIdHash = simpleHash(`salt:${app.form_data.tax_id}`);
   const isDuplicate =
-    Boolean(app.applicantDetails.simulateDuplicate) ||
-    existingApps.some((other) => other.id !== app.id && other.applicantDetails.taxIdHash === taxIdHash);
+    Boolean(app.form_data.simulateDuplicate) ||
+    existingApps.some((other) => other.application_id !== app.application_id && other.tax_id_hash === taxIdHash);
 
   const pairDefs = [
-    { pairType: 'FORM_VS_ID', docType: 'PHOTO_ID' },
-    { pairType: 'FORM_VS_TAX', docType: 'TAX_ID' },
-    { pairType: 'FORM_VS_BANK', docType: 'BANK_STATEMENT' },
-    { pairType: 'FORM_VS_SLIP', docType: 'SALARY_SLIP' },
+    { pair: 'Form vs photo_id', doc_type: 'photo_id' },
+    { pair: 'Form vs tax_id', doc_type: 'tax_id' },
+    { pair: 'Form vs bank_statement', doc_type: 'bank_statement' },
+    { pair: 'Form vs salary_slip', doc_type: 'salary_slip' },
   ];
 
-  const consistencyChecks = pairDefs.map(({ pairType, docType }) => {
-    const doc = docMap[docType];
-    const res = scoreNamePair(app.applicantDetails.fullName, doc?.extractedName);
+  const name_checks = pairDefs.map(({ pair, doc_type }) => {
+    const doc = docMap[doc_type];
+    const res = scoreNamePair(app.form_data.full_name, doc?.extractedName);
     return {
-      pairType,
-      docType,
-      formName: app.applicantDetails.fullName,
-      extractedName: doc?.extractedName || null,
+      pair,
+      doc_type,
+      form_name: app.form_data.full_name,
+      document_name: doc?.extractedName || 'N/A',
       ...res,
     };
   });
 
-  const slip = docMap.SALARY_SLIP;
-  const slipIncome = slip?.netPay ?? app.applicantDetails.declaredIncome;
-  const incomeVariance = slip
-    ? Math.abs(app.applicantDetails.declaredIncome - slipIncome) / Math.max(slipIncome, 1)
-    : 0;
-  const incomeMismatch = Boolean(slip) && incomeVariance > config.incomeTolerance;
+  const slip = docMap.salary_slip;
+  const slipAnnual = slip ? slip.netPay * 12 : null;
+  const declaredAnnual = Number(app.form_data.declared_annual_income);
+  const discrepancyPct = slipAnnual
+    ? Number(((Math.abs(declaredAnnual - slipAnnual) / Math.max(slipAnnual, 1)) * 100).toFixed(2))
+    : null;
+  const incomeMismatch = slipAnnual !== null && discrepancyPct > 15.0;
+
+  const income_check = {
+    declared_annual_income: declaredAnnual,
+    salary_slip_annual: slipAnnual,
+    bank_credits_annual: docMap.bank_statement?.extractedIncome ?? null,
+    tolerance_pct: 15.0,
+    status: !slip ? 'INCONCLUSIVE' : incomeMismatch ? 'CONTRADICTED' : 'VERIFIED',
+    discrepancy_pct: discrepancyPct,
+    note: !slip
+      ? 'Salary slip missing.'
+      : incomeMismatch
+        ? `Declared income differs by ${discrepancyPct}% from salary slip (>15% threshold).`
+        : `Declared income within ${discrepancyPct}% of salary slip.`,
+  };
 
   const salaryMathError = Boolean(slip) && slip.grossPay - slip.deductions !== slip.netPay;
-  const employerKnown = MOCK_EMPLOYERS.includes(app.applicantDetails.employerName.trim().toLowerCase());
-  const injectionDetected = docs.some((d) => Boolean(d.injectionDetected));
+  const employerFound = MOCK_EMPLOYERS.includes(app.form_data.employer_name.trim().toLowerCase());
+  const injectionFlagged = docs.some((d) => Boolean(d.injectionDetected));
 
-  const riskIndicators = [];
-  if (injectionDetected) {
-    riskIndicators.push({
-      code: 'PROMPT_INJECTION_DETECTED',
+  const risk_indicators = [];
+  if (injectionFlagged) {
+    risk_indicators.push({
+      indicator_type: 'PROMPT_INJECTION_DETECTED',
       severity: 'high',
       description: 'Untrusted document text contained override instructions; escalated to manual review.',
-      sourceDocId: docs.find((d) => d.injectionDetected)?.docType || 'BANK_STATEMENT',
+      source: docs.find((d) => d.injectionDetected)?.doc_type || 'bank_statement',
     });
   }
   if (isDuplicate) {
-    riskIndicators.push({
-      code: 'DUPLICATE_TAX_ID',
+    risk_indicators.push({
+      indicator_type: 'DUPLICATE_TAX_ID',
       severity: 'medium',
-      description: 'Salted Tax ID hash matches an existing application in Northwind Bank.',
-      sourceDocId: 'TAX_ID',
+      description: 'Tax ID hash matches an existing application.',
+      source: 'tax_id',
     });
   }
   if (incomeMismatch) {
-    riskIndicators.push({
-      code: 'INCOME_VARIANCE_EXCEEDED',
+    risk_indicators.push({
+      indicator_type: 'INCOME_MISMATCH',
       severity: 'high',
-      description: `Declared income ($${app.applicantDetails.declaredIncome}) differs from salary slip net pay ($${slipIncome}) by ${(incomeVariance * 100).toFixed(1)}% (>15% tolerance).`,
-      sourceDocId: 'SALARY_SLIP',
+      description: `Declared annual income (${declaredAnnual.toLocaleString()}) differs by ${discrepancyPct}% from salary slip (${slipAnnual.toLocaleString()}).`,
+      source: 'salary_slip',
     });
   }
   if (salaryMathError) {
-    riskIndicators.push({
-      code: 'SALARY_ARITHMETIC_MISMATCH',
+    risk_indicators.push({
+      indicator_type: 'SALARY_MATH_ERROR',
       severity: 'medium',
       description: 'Salary slip Gross − Deductions does not equal Net Pay.',
-      sourceDocId: 'SALARY_SLIP',
+      source: 'salary_slip',
     });
   }
-  if (!employerKnown) {
-    riskIndicators.push({
-      code: 'EMPLOYER_NOT_IN_DIRECTORY',
+  if (!employerFound) {
+    risk_indicators.push({
+      indicator_type: 'EMPLOYER_NOT_FOUND',
       severity: 'medium',
-      description: `Employer "${app.applicantDetails.employerName}" was not found in the mock synthetic directory.`,
-      sourceDocId: 'SALARY_SLIP',
+      description: `Employer "${app.form_data.employer_name}" was not verified in public records.`,
+      source: 'tavily_search',
     });
   }
-  consistencyChecks.forEach((c) => {
-    if (c.band === 'MISMATCH') {
-      riskIndicators.push({
-        code: 'NAME_MISMATCH',
+  name_checks.forEach((nc) => {
+    if (nc.band === 'MISMATCH') {
+      risk_indicators.push({
+        indicator_type: 'NAME_DISCREPANCY',
         severity: 'high',
-        description: `${c.pairType}: "${c.extractedName}" differs from applicant name "${c.formName}".`,
-        sourceDocId: c.docType,
+        description: `Name on ${nc.doc_type} differs from form (${nc.score.toFixed(2)} similarity).`,
+        source: nc.doc_type,
       });
-    } else if (c.band === 'AMBIGUOUS') {
-      riskIndicators.push({
-        code: 'NAME_AMBIGUOUS',
+    } else if (nc.band === 'AMBIGUOUS') {
+      risk_indicators.push({
+        indicator_type: 'NAME_DISCREPANCY',
         severity: 'medium',
-        description: `${c.pairType}: "${c.extractedName}" uses initials or formatting variations requiring human confirmation.`,
-        sourceDocId: c.docType,
+        description: `Name on ${nc.doc_type} shows formatting/initial variations (${nc.score.toFixed(2)} similarity).`,
+        source: nc.doc_type,
       });
     }
   });
 
   const claims = [
     {
-      claimType: 'IDENTITY_NAME',
-      claimedValue: app.applicantDetails.fullName,
-      status: consistencyChecks.some((c) => c.band === 'MISMATCH')
+      claim_type: 'FULL_NAME',
+      claimed_value: app.form_data.full_name,
+      status: name_checks.some((c) => c.band === 'MISMATCH')
         ? 'CONTRADICTED'
-        : missingDocs.length > 0
+        : missingDocs.length > 0 || name_checks.some((c) => c.band === 'AMBIGUOUS')
           ? 'INCONCLUSIVE'
-          : consistencyChecks.some((c) => c.band === 'AMBIGUOUS')
-            ? 'UNVERIFIED'
-            : 'VERIFIED',
-      evidence: consistencyChecks
-        .filter((c) => c.extractedName)
+          : 'VERIFIED',
+      evidence: name_checks
+        .filter((c) => c.document_name !== 'N/A')
         .map((c) => ({
-          source: c.docType,
-          documentId: docMap[c.docType]?.id || c.docType,
-          field: 'fullName',
-          extractedValue: c.extractedName,
-          confidence: docMap[c.docType]?.confidence ?? 0.95,
+          source: c.doc_type,
+          document_id: docMap[c.doc_type]?.document_id || c.doc_type,
+          field: 'full_name',
+          extracted_value: c.document_name,
+          confidence: docMap[c.doc_type]?.confidence ?? 0.95,
         })),
-      ruleResult: consistencyChecks.map((c) => `${c.pairType}:${c.band}`).join(', '),
+      rule_result: name_checks.map((c) => `${c.doc_type}:${c.band}`).join(', '),
     },
     {
-      claimType: 'TAX_IDENTIFIER',
-      claimedValue: app.applicantDetails.maskedTaxId,
-      status: docMap.TAX_ID ? 'VERIFIED' : 'INCONCLUSIVE',
-      evidence: docMap.TAX_ID
+      claim_type: 'TAX_ID',
+      claimed_value: maskTaxId(app.form_data.tax_id),
+      status: docMap.tax_id ? 'VERIFIED' : 'INCONCLUSIVE',
+      evidence: docMap.tax_id
         ? [
             {
-              source: 'TAX_ID',
-              documentId: docMap.TAX_ID.id || 'TAX_ID',
-              field: 'taxId',
-              extractedValue: maskTaxId(docMap.TAX_ID.extractedTaxId || app.applicantDetails.maskedTaxId),
-              confidence: docMap.TAX_ID.confidence ?? 0.98,
+              source: 'tax_id',
+              document_id: docMap.tax_id.document_id || 'tax_id',
+              field: 'tax_id_number',
+              extracted_value: maskTaxId(docMap.tax_id.extractedTaxId || app.form_data.tax_id),
+              confidence: docMap.tax_id.confidence ?? 0.98,
             },
           ]
         : [],
-      ruleResult: docMap.TAX_ID ? 'FORMAT_AND_MATCH_PASS' : 'MISSING_TAX_ID_DOC',
+      rule_result: docMap.tax_id ? 'Checked against uploaded Tax ID document.' : 'Missing tax_id document.',
     },
     {
-      claimType: 'MONTHLY_NET_INCOME',
-      claimedValue: `$${app.applicantDetails.declaredIncome.toLocaleString()}`,
-      status: !slip ? 'INCONCLUSIVE' : incomeMismatch ? 'CONTRADICTED' : 'VERIFIED',
+      claim_type: 'INCOME',
+      claimed_value: `$${declaredAnnual.toLocaleString()}/yr`,
+      status: income_check.status,
       evidence: slip
         ? [
             {
-              source: 'SALARY_SLIP',
-              documentId: slip.id || 'SALARY_SLIP',
-              field: 'netPay',
-              extractedValue: `$${slipIncome.toLocaleString()}`,
+              source: 'salary_slip',
+              document_id: slip.document_id || 'salary_slip',
+              field: 'net_salary_annual',
+              extracted_value: `$${slipAnnual.toLocaleString()}/yr`,
               confidence: slip.confidence ?? 0.96,
             },
           ]
         : [],
-      ruleResult: !slip
-        ? 'MISSING_SALARY_SLIP'
-        : incomeMismatch
-          ? `EXCEEDS_15%_TOLERANCE (${(incomeVariance * 100).toFixed(1)}%)`
-          : 'WITHIN_15%_TOLERANCE',
-    },
-    {
-      claimType: 'DOCUMENT_COMPLETENESS',
-      claimedValue: '4 Mandatory Documents',
-      status: missingDocs.length === 0 ? 'VERIFIED' : 'INCONCLUSIVE',
-      evidence: docs.map((d) => ({
-        source: d.docType,
-        documentId: d.id || d.docType,
-        field: 'fileName',
-        extractedValue: d.fileName,
-        confidence: d.confidence ?? 0.95,
-      })),
-      ruleResult: missingDocs.length === 0 ? 'ALL_PRESENT' : `MISSING: ${missingDocs.join(', ')}`,
+      rule_result: income_check.note,
     },
   ];
 
-  // Deterministic 6-Row Decision Matrix (Section 5.3)
-  let status = 'READY_FOR_CREDIT_REVIEW';
-  let applicantMessage =
+  let outcome = 'READY_FOR_CREDIT_REVIEW';
+  let status = 'ready_for_credit_review';
+  let action_items = ['All verification checks passed.'];
+  let message_for_applicant =
     'All onboarding verification checks passed. Your application is now ready for Northwind Bank credit review.';
 
-  const hasNameMismatch = consistencyChecks.some((c) => c.band === 'MISMATCH');
-  const hasAmbiguous = consistencyChecks.some((c) => c.band === 'AMBIGUOUS');
+  const hasNameMismatch = name_checks.some((c) => c.band === 'MISMATCH');
+  const hasAmbiguous = name_checks.some((c) => c.band === 'AMBIGUOUS');
 
-  if (app.applicantDetails.loanAmount < 1000 || app.applicantDetails.loanAmount > 100000) {
-    status = 'BLOCKED_INELIGIBLE';
-    applicantMessage =
-      'Your requested loan amount falls outside Northwind Bank personal loan limits ($1,000–$100,000).';
+  if (app.form_data.loan_amount_requested < 1000 || app.form_data.loan_amount_requested > 500000) {
+    outcome = 'BLOCKED_INELIGIBLE';
+    status = 'blocked_ineligible';
+    action_items = ['Loan amount outside $1,000–$500,000 limits.'];
+    message_for_applicant = action_items[0];
   } else if (missingDocs.length > 0) {
-    status = 'NEEDS_ACTION';
-    applicantMessage = `Please upload the remaining required document(s): ${missingDocs.join(', ').replace(/_/g, ' ')}. Missing documents are treated as inconclusive until provided.`;
+    outcome = 'NEEDS_ACTION';
+    status = 'needs_action';
+    action_items = [`Please upload missing documents: ${missingDocs.join(', ')}`];
+    message_for_applicant = `Please upload the remaining required document(s): ${missingDocs.join(', ').replace(/_/g, ' ')}. Missing documents are marked inconclusive, never fraud.`;
+  } else if (injectionFlagged) {
+    outcome = 'MANUAL_REVIEW';
+    status = 'manual_review';
+    action_items = ['Prompt injection detected in uploaded documents.'];
+    message_for_applicant = 'Your application requires a manual review by our team.';
   } else if (hasNameMismatch) {
-    const mismatched = consistencyChecks.find((c) => c.band === 'MISMATCH');
-    status = 'NEEDS_ACTION';
-    applicantMessage = `Your ${mismatched.docType.replace(/_/g, ' ').toLowerCase()} shows "${mismatched.extractedName}", which differs from "${mismatched.formName}" on your form. Please clarify or upload supporting name-change proof.`;
+    const mp = name_checks.find((c) => c.band === 'MISMATCH');
+    outcome = 'NEEDS_ACTION';
+    status = 'needs_action';
+    action_items = [
+      `Name on ${mp.pair} does not match your application (${mp.document_name} vs ${mp.form_name}). Please provide supporting proof.`,
+    ];
+    message_for_applicant = action_items[0];
   } else if (incomeMismatch) {
-    status = 'NEEDS_ACTION';
-    applicantMessage = `Your declared monthly income ($${app.applicantDetails.declaredIncome.toLocaleString()}) differs from your salary slip net pay ($${slipIncome.toLocaleString()}). Please update the figure or upload additional income proof.`;
-  } else if (hasAmbiguous || isDuplicate || salaryMathError || !employerKnown || injectionDetected) {
-    status = 'MANUAL_REVIEW';
-    applicantMessage =
-      'Thank you for submitting. One of our onboarding reviewers is confirming a minor detail in your documents before moving forward.';
+    outcome = 'NEEDS_ACTION';
+    status = 'needs_action';
+    action_items = [
+      `Declared annual income differs from salary slip by ${discrepancyPct}%. Please upload additional income proof or clarify.`,
+    ];
+    message_for_applicant = action_items[0];
+  } else if (hasAmbiguous || isDuplicate || salaryMathError || !employerFound) {
+    outcome = 'MANUAL_REVIEW';
+    status = 'manual_review';
+    action_items = ['Human reviewer confirmation required for minor variations or employer records.'];
+    message_for_applicant =
+      'Thank you for submitting. One of our onboarding reviewers is confirming a minor detail before moving forward.';
   }
 
-  const stages = [
-    { stageNumber: 1, name: 'Receive Submission', type: 'Rules', status: 'COMPLETED', durationMs: 12, summary: 'Application locked and ownership verified.' },
-    { stageNumber: 2, name: 'Eligibility Validation', type: 'Rules', status: 'COMPLETED', durationMs: 18, summary: 'Age 18+, phone format, and loan bounds checked.' },
-    { stageNumber: 3, name: 'Tax ID Check', type: 'Rules', status: 'COMPLETED', durationMs: 9, summary: `Format validated (${app.applicantDetails.maskedTaxId}).` },
-    { stageNumber: 4, name: 'Duplicate Check', type: 'Rules', status: 'COMPLETED', durationMs: 24, summary: isDuplicate ? 'Duplicate salted Tax ID hash flagged.' : 'No duplicate Tax ID found.' },
-    { stageNumber: 5, name: 'Document Completeness', type: 'Rules', status: 'COMPLETED', durationMs: 11, summary: missingDocs.length ? `Missing: ${missingDocs.join(', ')}` : 'All 4 required documents present.' },
-    { stageNumber: 6, name: 'Document Extraction', type: 'AI', status: 'COMPLETED', durationMs: 420, summary: `Structured fields extracted from ${docs.length} document(s) via AI Gateway.` },
-    { stageNumber: 7, name: 'Identity Consistency', type: 'Rules', status: 'COMPLETED', durationMs: 21, summary: `Evaluated ${consistencyChecks.length} name pairs (Jaro-Winkler + token-set).` },
-    { stageNumber: 8, name: 'Financial Consistency', type: 'Rules', status: 'COMPLETED', durationMs: 15, summary: !slip ? 'Inconclusive (salary slip missing).' : incomeMismatch ? 'Declared income outside 15% tolerance.' : 'Income within 15% tolerance.' },
-    { stageNumber: 9, name: 'Document Signals', type: 'Rules', status: 'COMPLETED', durationMs: 19, summary: injectionDetected ? 'Prompt-injection phrase detected & isolated.' : 'Salary math and document metadata checked.' },
-    { stageNumber: 10, name: 'External Evidence', type: 'Simulated', status: 'COMPLETED', durationMs: 32, summary: employerKnown ? 'Employer verified in mock directory.' : 'Employer not listed in mock directory.' },
-    { stageNumber: 11, name: 'Claims & AI Advisor', type: 'Rules + AI', status: 'COMPLETED', durationMs: 210, summary: hasAmbiguous ? 'AI Advisor evaluated grey-zone name pair (zero PII).' : 'Traceable claims table assembled.' },
-    { stageNumber: 12, name: 'Decision Engine', type: 'Rules', status: 'COMPLETED', durationMs: 8, summary: `Deterministic matrix outcome: ${status}.` },
-    { stageNumber: 13, name: 'Report, Message & Audit', type: 'Rules + AI', status: 'COMPLETED', durationMs: 145, summary: `Drafted non-accusatory message and appended audit log (${Date.now() - startTs}ms).` },
+  const email_draft = `Dear ${app.form_data.full_name},\n\nThank you for your personal loan application with Northwind Bank.\n\n${message_for_applicant}\n\nYours sincerely,\nNorthwind Bank Loan Team`;
+
+  const pipeline_stages = [
+    { stage: 1, name: 'Receive & Initialise', type: 'Rules', status: 'passed', detail: 'Application locked and ownership verified.' },
+    { stage: 2, name: 'Eligibility Pre-check', type: 'Rules', status: 'passed', detail: 'Age 18+ and loan bounds checked.' },
+    { stage: 3, name: 'Tax ID Validation', type: 'Rules', status: 'passed', detail: `Validated (${maskTaxId(app.form_data.tax_id)}).` },
+    { stage: 4, name: 'Duplicate Check', type: 'Rules', status: 'passed', detail: isDuplicate ? 'Duplicate Tax ID hash flagged.' : 'No duplicate Tax ID found.' },
+    { stage: 5, name: 'Document Completeness', type: 'Rules', status: missingDocs.length ? 'inconclusive' : 'passed', detail: missingDocs.length ? `Missing: ${missingDocs.join(', ')}` : 'All 4 required documents present.' },
+    { stage: 6, name: 'Document Extraction', type: 'AI', status: injectionFlagged ? 'failed' : 'passed', detail: `Extracted ${docs.length} document(s) via Bedrock.` },
+    { stage: 7, name: 'Web Research', type: 'Simulated', status: 'passed', detail: employerFound ? 'Employer found in public records.' : 'Employer not found — flagged for manual review.' },
+    { stage: 8, name: 'Identity & Financial Consistency', type: 'Rules', status: 'passed', detail: `Evaluated ${name_checks.length} name pairs and income tolerance (15%).` },
+    { stage: 11, name: 'AI Name Advisor', type: 'AI', status: hasAmbiguous ? 'passed' : 'skipped', detail: hasAmbiguous ? 'Advised on grey-zone name variations (zero PII).' : 'No ambiguous pairs.' },
+    { stage: 12, name: 'Decision Engine', type: 'Rules', status: 'passed', detail: `Outcome: ${outcome}.` },
+    { stage: 13, name: 'Report & Email Generation', type: 'Rules + AI', status: 'passed', detail: 'Summary, editable email draft, and audit log written.' },
   ];
 
   return {
+    outcome,
     status,
-    applicantMessage,
-    taxIdHash,
-    consistencyChecks,
-    claims,
-    riskIndicators,
-    stages,
-    summaryText: `Outcome ${status}: ${claims.filter((c) => c.status === 'VERIFIED').length}/${claims.length} claims verified; ${riskIndicators.length} risk indicator(s) recorded.`,
+    action_items,
+    message_for_applicant,
+    tax_id_hash: taxIdHash,
+    report: {
+      application_id: app.application_id,
+      generated_at: new Date().toISOString(),
+      outcome,
+      summary: `Verification complete with outcome: ${outcome}. ${claims.filter((c) => c.status === 'VERIFIED').length}/${claims.length} claims verified; ${risk_indicators.length} risk indicator(s) recorded.`,
+      name_checks,
+      income_check,
+      claims,
+      risk_indicators,
+      pipeline_stages,
+      email_draft,
+      is_duplicate: isDuplicate,
+      injection_flagged: injectionFlagged,
+      missing_docs: missingDocs,
+      action_items,
+    },
   };
 }
 
 function buildInitialDb() {
-  const seeded = [];
+  const applications = [];
   const auditLogs = [];
-  let prevHash = '0'.repeat(64);
+  let prev_hash = 'GENESIS';
 
-  const seedPresets = ['clean', 'name_variation', 'true_name_mismatch', 'prompt_injection'];
-  seedPresets.forEach((presetId, idx) => {
+  const seedIds = ['clean', 'name_variation', 'true_name_mismatch', 'prompt_injection'];
+  seedIds.forEach((presetId, idx) => {
     const preset = DEMO_PRESETS.find((p) => p.id === presetId);
-    const id = `APP-2026-00${idx + 1}`;
+    const application_id = `APP-2026-00${idx + 1}`;
     const app = {
-      id,
-      userId: DEMO_USERS.applicant.id,
-      createdAt: new Date(Date.now() - (seedPresets.length - idx) * 600000).toISOString(),
-      applicantDetails: {
-        fullName: preset.form.fullName,
-        dob: preset.form.dob,
-        phone: preset.form.phone,
-        maskedTaxId: maskTaxId(preset.form.taxId),
-        rawTaxId: preset.form.taxId,
-        employerName: preset.form.employerName,
-        declaredIncome: preset.form.declaredIncome,
-        loanAmount: preset.form.loanAmount,
-        loanPurpose: preset.form.loanPurpose,
-      },
+      application_id,
+      applicant_id: DEMO_USERS.applicant.id,
+      applicant_name: preset.form.full_name,
+      applicant_email: preset.form.email,
+      loan_amount: preset.form.loan_amount_requested,
+      created_at: new Date(Date.now() - (seedIds.length - idx) * 600000).toISOString(),
+      submitted_at: new Date(Date.now() - (seedIds.length - idx) * 600000).toISOString(),
+      form_data: { ...preset.form },
+      documents_uploaded: preset.documents.map((d) => d.doc_type),
       documents: preset.documents.map((d, di) => ({
         ...d,
-        id: `${id}-DOC-${di + 1}`,
-        mimeType: d.fileName.endsWith('.png') ? 'image/png' : d.fileName.endsWith('.jpg') ? 'image/jpeg' : 'application/pdf',
-        storagePath: `s3://northwind-synthetic-private/${id}/${d.fileName}`,
+        document_id: `${application_id}-DOC-${di + 1}`,
+        s3_key: `applications/${application_id}/${d.doc_type}/${d.fileName}`,
+        original_filename: d.fileName,
+        content_type: 'application/pdf',
+        presigned_url: null,
       })),
     };
-    const evalResult = evaluatePipeline(app, seeded, { incomeTolerance: 0.15 });
-    app.applicantDetails.taxIdHash = evalResult.taxIdHash;
-    app.status = evalResult.status;
-    app.applicantMessage = evalResult.applicantMessage;
-    app.consistencyChecks = evalResult.consistencyChecks;
-    app.claims = evalResult.claims;
-    app.riskIndicators = evalResult.riskIndicators;
-    app.stages = evalResult.stages;
-    app.summaryText = evalResult.summaryText;
-    app.reviewTask =
-      app.status === 'MANUAL_REVIEW'
-        ? {
-            id: `TASK-${idx + 1}`,
-            applicationId: id,
-            status: 'PENDING',
-            assignedTo: DEMO_USERS.reviewer.name,
-            decision: null,
-            reason: null,
-            resolvedAt: null,
-          }
-        : null;
 
-    seeded.push(app);
+    const evaluated = evaluatePipeline(app, applications);
+    app.tax_id_hash = evaluated.tax_id_hash;
+    app.status = evaluated.status;
+    app.outcome = evaluated.outcome;
+    app.action_items = evaluated.action_items;
+    app.message_for_applicant = evaluated.message_for_applicant;
+    app.report = evaluated.report;
+    app.has_report = true;
+    applications.push(app);
 
-    const payload = { applicationId: id, action: 'PIPELINE_COMPLETED', outcome: app.status };
-    const timestamp = app.createdAt;
-    const hash = simpleHash(`${prevHash}${JSON.stringify(payload)}${timestamp}`);
+    const detail = { outcome: app.outcome };
+    const timestamp = app.created_at;
+    const hash = simpleHash(`${prev_hash}${JSON.stringify(detail)}${timestamp}`);
     auditLogs.push({
-      id: `AUD-${idx + 1}`,
-      applicationId: id,
-      actorId: 'system-pipeline',
-      actorName: 'LoanFlow Pipeline',
-      action: 'PIPELINE_COMPLETED',
-      metadata: payload,
+      _id: `AUD-${idx + 1}`,
+      action: 'VERIFICATION_COMPLETED',
+      application_id,
+      actor_id: DEMO_USERS.reviewer.id,
+      actor_name: DEMO_USERS.reviewer.name,
       timestamp,
-      prevHash,
+      detail,
+      prev_hash,
       hash,
     });
-    prevHash = hash;
+    prev_hash = hash;
   });
 
-  return {
-    applications: seeded,
-    auditLogs,
-    config: {
-      matchThreshold: 0.92,
-      mismatchThreshold: 0.75,
-      incomeTolerance: 0.15,
-      minLoan: 1000,
-      maxLoan: 100000,
-    },
-  };
+  return { applications, auditLogs };
 }
 
 function loadDb() {
@@ -414,7 +406,7 @@ function loadDb() {
     const raw = window.localStorage.getItem(STORAGE_KEY);
     if (raw) return JSON.parse(raw);
   } catch {
-    // ignore storage errors in restricted environments
+    // ignore
   }
   const initial = buildInitialDb();
   saveDb(initial);
@@ -446,82 +438,63 @@ export const mockStore = {
     return DEMO_USERS[role] || DEMO_USERS.applicant;
   },
   getCurrentUser() {
-    const role = this.getRole();
-    return DEMO_USERS[role] || DEMO_USERS.applicant;
+    return DEMO_USERS[this.getRole()] || DEMO_USERS.applicant;
   },
   listApplications() {
     return loadDb().applications.slice().reverse();
   },
   getApplication(id) {
-    return loadDb().applications.find((a) => a.id === id) || null;
+    return loadDb().applications.find((a) => a.application_id === id) || null;
   },
   createAndSubmitApplication(formData, documents) {
     const db = loadDb();
     const nextNum = db.applications.length + 1;
-    const id = `APP-2026-${String(nextNum).padStart(3, '0')}`;
+    const application_id = `APP-2026-${String(nextNum).padStart(3, '0')}`;
     const user = this.getCurrentUser();
 
     const newApp = {
-      id,
-      userId: user.id,
-      createdAt: new Date().toISOString(),
-      applicantDetails: {
-        fullName: formData.fullName,
-        dob: formData.dob,
-        phone: formData.phone,
-        maskedTaxId: maskTaxId(formData.taxId),
-        rawTaxId: formData.taxId,
-        employerName: formData.employerName,
-        declaredIncome: Number(formData.declaredIncome),
-        loanAmount: Number(formData.loanAmount),
-        loanPurpose: formData.loanPurpose,
-        simulateDuplicate: Boolean(formData.simulateDuplicate),
-      },
+      application_id,
+      applicant_id: user.id,
+      applicant_name: formData.full_name,
+      applicant_email: formData.email,
+      loan_amount: Number(formData.loan_amount_requested),
+      created_at: new Date().toISOString(),
+      submitted_at: new Date().toISOString(),
+      form_data: { ...formData },
+      documents_uploaded: documents.map((d) => d.doc_type),
       documents: documents.map((d, idx) => ({
         ...d,
-        id: `${id}-DOC-${idx + 1}`,
-        mimeType: d.mimeType || 'application/pdf',
-        storagePath: `s3://northwind-synthetic-private/${id}/${d.fileName}`,
+        document_id: `${application_id}-DOC-${idx + 1}`,
+        s3_key: `applications/${application_id}/${d.doc_type}/${d.fileName}`,
+        original_filename: d.fileName,
+        content_type: 'application/pdf',
+        presigned_url: null,
       })),
     };
 
-    const result = evaluatePipeline(newApp, db.applications, db.config);
-    newApp.applicantDetails.taxIdHash = result.taxIdHash;
-    newApp.status = result.status;
-    newApp.applicantMessage = result.applicantMessage;
-    newApp.consistencyChecks = result.consistencyChecks;
-    newApp.claims = result.claims;
-    newApp.riskIndicators = result.riskIndicators;
-    newApp.stages = result.stages;
-    newApp.summaryText = result.summaryText;
-    newApp.reviewTask =
-      newApp.status === 'MANUAL_REVIEW'
-        ? {
-            id: `TASK-${nextNum}`,
-            applicationId: id,
-            status: 'PENDING',
-            assignedTo: DEMO_USERS.reviewer.name,
-            decision: null,
-            reason: null,
-            resolvedAt: null,
-          }
-        : null;
-
+    const evaluated = evaluatePipeline(newApp, db.applications);
+    newApp.tax_id_hash = evaluated.tax_id_hash;
+    newApp.status = evaluated.status;
+    newApp.outcome = evaluated.outcome;
+    newApp.action_items = evaluated.action_items;
+    newApp.message_for_applicant = evaluated.message_for_applicant;
+    newApp.report = evaluated.report;
+    newApp.has_report = true;
     db.applications.push(newApp);
 
-    const prevHash = db.auditLogs[db.auditLogs.length - 1]?.hash || '0'.repeat(64);
+    const prev_hash = db.auditLogs[db.auditLogs.length - 1]?.hash || 'GENESIS';
     const timestamp = new Date().toISOString();
-    const metadata = { applicationId: id, action: 'PIPELINE_COMPLETED', outcome: newApp.status };
+    const detail = { outcome: newApp.outcome };
     db.auditLogs.push({
-      id: `AUD-${db.auditLogs.length + 1}`,
-      applicationId: id,
-      actorId: user.id,
-      actorName: user.name,
-      action: 'PIPELINE_COMPLETED',
-      metadata,
+      _id: `AUD-${db.auditLogs.length + 1}`,
+      action: 'VERIFICATION_COMPLETED',
+      application_id,
+      actor_id: user.id,
+      actor_name: user.name,
       timestamp,
-      prevHash,
-      hash: simpleHash(`${prevHash}${JSON.stringify(metadata)}${timestamp}`),
+      detail,
+      prev_hash,
+      hash: simpleHash(`${prev_hash}${JSON.stringify(detail)}${timestamp}`),
     });
 
     saveDb(db);
@@ -529,117 +502,60 @@ export const mockStore = {
   },
   reuploadDocument(applicationId, docPayload) {
     const db = loadDb();
-    const idx = db.applications.findIndex((a) => a.id === applicationId);
-    if (idx === -1) throw new Error('Application not found');
+    const app = db.applications.find((a) => a.application_id === applicationId);
+    if (!app) throw new Error('Application not found');
 
-    const app = db.applications[idx];
-    const filteredDocs = app.documents.filter((d) => d.docType !== docPayload.docType);
-    filteredDocs.push({
+    app.documents = app.documents.filter((d) => d.doc_type !== docPayload.doc_type);
+    app.documents.push({
       ...docPayload,
-      id: `${applicationId}-DOC-${Date.now()}`,
-      storagePath: `s3://northwind-synthetic-private/${applicationId}/${docPayload.fileName}`,
+      document_id: `${applicationId}-DOC-${Date.now()}`,
+      s3_key: `applications/${applicationId}/${docPayload.doc_type}/${docPayload.fileName}`,
+      original_filename: docPayload.fileName,
     });
-    app.documents = filteredDocs;
+    app.documents_uploaded = app.documents.map((d) => d.doc_type);
 
-    const result = evaluatePipeline(app, db.applications, db.config);
-    app.status = result.status;
-    app.applicantMessage = result.applicantMessage;
-    app.consistencyChecks = result.consistencyChecks;
-    app.claims = result.claims;
-    app.riskIndicators = result.riskIndicators;
-    app.stages = result.stages;
-    app.summaryText = result.summaryText;
-    if (app.status === 'MANUAL_REVIEW' && !app.reviewTask) {
-      app.reviewTask = {
-        id: `TASK-${Date.now()}`,
-        applicationId,
-        status: 'PENDING',
-        assignedTo: DEMO_USERS.reviewer.name,
-        decision: null,
-        reason: null,
-        resolvedAt: null,
-      };
-    }
-
-    const prevHash = db.auditLogs[db.auditLogs.length - 1]?.hash || '0'.repeat(64);
-    const timestamp = new Date().toISOString();
-    const metadata = { applicationId, docType: docPayload.docType, outcome: app.status };
-    db.auditLogs.push({
-      id: `AUD-${db.auditLogs.length + 1}`,
-      applicationId,
-      actorId: this.getCurrentUser().id,
-      actorName: this.getCurrentUser().name,
-      action: 'DOCUMENT_REUPLOADED',
-      metadata,
-      timestamp,
-      prevHash,
-      hash: simpleHash(`${prevHash}${JSON.stringify(metadata)}${timestamp}`),
-    });
+    const evaluated = evaluatePipeline(app, db.applications);
+    app.status = evaluated.status;
+    app.outcome = evaluated.outcome;
+    app.action_items = evaluated.action_items;
+    app.message_for_applicant = evaluated.message_for_applicant;
+    app.report = evaluated.report;
 
     saveDb(db);
     return app;
   },
-  listReviewTasks() {
+  submitReviewDecision(applicationId, { decision, reason, email_to_send }) {
     const db = loadDb();
-    return db.applications
-      .filter((a) => a.reviewTask || a.status === 'MANUAL_REVIEW' || a.status === 'NEEDS_ACTION')
-      .map((a) => ({
-        taskId: a.reviewTask?.id || `TASK-${a.id}`,
-        applicationId: a.id,
-        applicantName: a.applicantDetails.fullName,
-        loanAmount: a.applicantDetails.loanAmount,
-        appStatus: a.status,
-        taskStatus: a.reviewTask?.status || (a.status === 'MANUAL_REVIEW' ? 'PENDING' : 'AWAITING_APPLICANT'),
-        decision: a.reviewTask?.decision || null,
-        reason: a.reviewTask?.reason || null,
-        riskIndicators: a.riskIndicators,
-        createdAt: a.createdAt,
-      }))
-      .reverse();
-  },
-  submitReviewDecision(taskId, { decision, reason }) {
-    const db = loadDb();
-    const app = db.applications.find(
-      (a) => a.reviewTask?.id === taskId || `TASK-${a.id}` === taskId || a.id === taskId
-    );
-    if (!app) throw new Error('Review task not found');
+    const app = db.applications.find((a) => a.application_id === applicationId);
+    if (!app) throw new Error('Application not found');
 
-    const statusMap = {
-      PROCEED: 'READY_FOR_CREDIT_REVIEW',
-      ASK_APPLICANT: 'NEEDS_ACTION',
-      BLOCK: 'BLOCKED_INELIGIBLE',
-    };
-
-    app.status = statusMap[decision];
-    app.applicantMessage =
-      decision === 'PROCEED'
-        ? `Reviewer confirmed your details (${reason}). Your application is now ready for credit review.`
-        : decision === 'ASK_APPLICANT'
-          ? `Reviewer requested clarification: ${reason}`
-          : `Application could not proceed: ${reason}`;
-
-    app.reviewTask = {
-      ...(app.reviewTask || { id: taskId, applicationId: app.id }),
-      status: 'RESOLVED',
-      decision,
-      reason,
-      resolvedAt: new Date().toISOString(),
-    };
+    if (decision === 'approve') {
+      app.status = 'approved';
+      app.message_for_applicant = `Approved for credit review: ${reason}`;
+    } else if (decision === 'reject') {
+      app.status = 'rejected';
+      app.message_for_applicant = email_to_send || reason;
+    } else {
+      app.status = 'needs_action';
+      app.message_for_applicant = email_to_send || reason;
+    }
+    app.reviewer_reason = reason;
+    app.reviewer_decision = decision;
 
     const user = this.getCurrentUser();
-    const prevHash = db.auditLogs[db.auditLogs.length - 1]?.hash || '0'.repeat(64);
+    const prev_hash = db.auditLogs[db.auditLogs.length - 1]?.hash || 'GENESIS';
     const timestamp = new Date().toISOString();
-    const metadata = { applicationId: app.id, decision, reason, newStatus: app.status };
+    const detail = { decision, reason };
     db.auditLogs.push({
-      id: `AUD-${db.auditLogs.length + 1}`,
-      applicationId: app.id,
-      actorId: user.id,
-      actorName: user.name,
-      action: `REVIEW_DECISION_${decision}`,
-      metadata,
+      _id: `AUD-${db.auditLogs.length + 1}`,
+      action: `APPLICATION_${decision.toUpperCase()}`,
+      application_id: applicationId,
+      actor_id: user.id,
+      actor_name: user.name,
       timestamp,
-      prevHash,
-      hash: simpleHash(`${prevHash}${JSON.stringify(metadata)}${timestamp}`),
+      detail,
+      prev_hash,
+      hash: simpleHash(`${prev_hash}${JSON.stringify(detail)}${timestamp}`),
     });
 
     saveDb(db);
@@ -647,33 +563,18 @@ export const mockStore = {
   },
   getAdminData() {
     const db = loadDb();
-    const total = db.applications.length;
-    const readyCount = db.applications.filter((a) => a.status === 'READY_FOR_CREDIT_REVIEW').length;
-    const manualCount = db.applications.filter((a) => a.status === 'MANUAL_REVIEW').length;
-    const actionCount = db.applications.filter((a) => a.status === 'NEEDS_ACTION').length;
-
-    let chainValid = true;
-    for (let i = 0; i < db.auditLogs.length; i += 1) {
-      const entry = db.auditLogs[i];
-      const expectedPrev = i === 0 ? '0'.repeat(64) : db.auditLogs[i - 1].hash;
-      const expectedHash = simpleHash(`${expectedPrev}${JSON.stringify(entry.metadata)}${entry.timestamp}`);
-      if (entry.prevHash !== expectedPrev || entry.hash !== expectedHash) {
-        chainValid = false;
-        break;
-      }
-    }
+    const by_status = {};
+    let total_approved = 0;
+    db.applications.forEach((a) => {
+      if (a.status === 'approved') total_approved += 1;
+      by_status[a.status] = (by_status[a.status] || 0) + 1;
+    });
 
     return {
-      kpis: {
-        totalApplications: total,
-        autoVerifiedRate: total ? Math.round((readyCount / total) * 100) : 0,
-        manualReviewCount: manualCount,
-        needsActionCount: actionCount,
-        falseMismatchReduction: '68% (synthetic benchmark)',
-      },
+      total_pending: db.applications.length - total_approved,
+      total_approved,
+      by_status,
       auditLogs: db.auditLogs.slice().reverse(),
-      chainValid,
-      config: db.config,
     };
   },
   resetDemoData() {
