@@ -7,7 +7,9 @@ from __future__ import annotations
 import hashlib
 import json
 from datetime import datetime, timezone
-from typing import List, Optionalfrom bson import ObjectId
+from typing import List, Optional
+
+from bson import ObjectId
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
 from fastapi.responses import StreamingResponse
 from motor.motor_asyncio import AsyncIOMotorDatabase
@@ -17,6 +19,7 @@ from backend.core.auth import get_current_user, require_reviewer
 from backend.core.config import Settings, get_settings
 from backend.db.mongo import get_db
 from backend.db.s3 import get_presigned_url
+from backend.engines.config_utils import build_rule_config
 from backend.models.schemas import (
     ApplicationDetail,
     ApplicationListItem,
@@ -208,17 +211,34 @@ async def verify_application_sse(
     for d in documents_meta:
         d["_id"] = str(d["_id"])
 
-    # Fetch existing Tax ID hashes for duplicate check
-    existing_hashes = await apps_col.distinct(
+    # Fetch existing Tax ID hashes for duplicate check (pending + approved, excluding current app)
+    pending_hashes = await apps_col.distinct(
         "tax_id_hash",
         {"_id": {"$ne": ObjectId(application_id)}},
     )
+    approved_hashes = await db[settings.APPROVED_APPLICATIONS_COLLECTION].distinct(
+        "tax_id_hash",
+        {"original_id": {"$ne": application_id}},
+    )
+    existing_hashes = list({h for h in (pending_hashes + approved_hashes) if h})
+
+    # Optional dynamic config and mockEmployers from MongoDB
+    db_config = await db[settings.CONFIG_COLLECTION].find_one({})
+    rule_config = build_rule_config(settings=settings, db_config=db_config)
+    mock_employers_docs = await db[settings.MOCK_EMPLOYERS_COLLECTION].find({}).to_list(length=200)
+    mock_employers = mock_employers_docs if mock_employers_docs else None
 
     async def event_stream():
         final_report_data = None
 
         try:
-            async for event in run_verification_pipeline(app, documents_meta, existing_hashes):
+            async for event in run_verification_pipeline(
+                app,
+                documents_meta,
+                existing_hashes,
+                rule_config=rule_config,
+                mock_employers=mock_employers,
+            ):
                 if await request.is_disconnected():
                     break
 
