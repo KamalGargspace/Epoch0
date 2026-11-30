@@ -12,6 +12,7 @@ build/
 .env.*
 !.env.example
 !frontend/.env.example
+!backend/.env.example
 
 # Python / Backend virtual environments
 .venv/
