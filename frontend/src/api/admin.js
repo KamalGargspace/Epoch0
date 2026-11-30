@@ -1,19 +1,24 @@
-import { apiRequest, USE_MOCKS } from './client';
+import { apiRequest, isMockMode } from './client';
 import { mockStore } from './mocks/mockStore';
 
 export async function fetchAdminDashboard() {
-  if (USE_MOCKS) {
+  if (isMockMode()) {
     return mockStore.getAdminData();
   }
-  const [dashboard, audit] = await Promise.all([
-    apiRequest('/api/dashboard'),
-    apiRequest('/api/audit'),
+
+  const [dashboard, auditLogs] = await Promise.all([
+    apiRequest('/api/v1/admin/dashboard'),
+    apiRequest('/api/v1/admin/audit?limit=100'),
   ]);
-  return { ...dashboard, ...audit };
+
+  return {
+    ...dashboard,
+    auditLogs: Array.isArray(auditLogs) ? auditLogs : [],
+  };
 }
 
 export async function resetDemoSandbox() {
-  if (USE_MOCKS) {
+  if (isMockMode()) {
     return mockStore.resetDemoData();
   }
   return null;

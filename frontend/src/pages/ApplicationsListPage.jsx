@@ -1,16 +1,17 @@
 import { useState } from 'react';
 import { Link } from 'react-router-dom';
 import { useQuery } from '@tanstack/react-query';
-import { Search, PlusCircle } from 'lucide-react';
+import { PlusCircle, Search } from 'lucide-react';
 import { listApplications } from '../api/applications';
 import { StatusBadge } from '../components/common/StatusBadge';
 
 const STATUS_FILTERS = [
-  'ALL',
-  'READY_FOR_CREDIT_REVIEW',
-  'NEEDS_ACTION',
-  'MANUAL_REVIEW',
-  'BLOCKED_INELIGIBLE',
+  { key: 'ALL', label: 'All' },
+  { key: 'submitted', label: 'Submitted' },
+  { key: 'ready_for_credit_review', label: 'Ready' },
+  { key: 'needs_action', label: 'Action Needed' },
+  { key: 'manual_review', label: 'In Review' },
+  { key: 'approved', label: 'Approved' },
 ];
 
 export function ApplicationsListPage() {
@@ -22,12 +23,13 @@ export function ApplicationsListPage() {
   });
 
   const filtered = applications.filter((app) => {
-    const matchesStatus = statusFilter === 'ALL' || app.status === statusFilter;
+    const st = (app.status || '').toLowerCase();
+    const matchesStatus = statusFilter === 'ALL' || st === statusFilter;
     const q = search.trim().toLowerCase();
     const matchesQuery =
       !q ||
-      app.id.toLowerCase().includes(q) ||
-      app.applicantDetails.fullName.toLowerCase().includes(q);
+      app.application_id.toLowerCase().includes(q) ||
+      (app.applicant_name || '').toLowerCase().includes(q);
     return matchesStatus && matchesQuery;
   });
 
@@ -35,99 +37,104 @@ export function ApplicationsListPage() {
     <div className="mx-auto max-w-6xl space-y-5">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
-          <h1 className="text-2xl font-bold text-slate-900">Onboarding Applications</h1>
-          <p className="text-sm text-slate-600">
-            Track status across all synthetic loan applications or open the 13-stage pipeline.
+          <h1 className="text-2xl font-bold text-[#0D3166] dark:text-blue-300">
+            Track Your Applications
+          </h1>
+          <p className="text-sm text-slate-600 dark:text-slate-400">
+            Check application status, uploaded documents, and next steps.
           </p>
         </div>
         <Link
           to="/apply"
-          className="inline-flex items-center gap-2 rounded-lg bg-bank-navy px-4 py-2 text-sm font-medium text-white hover:bg-slate-800"
+          className="inline-flex items-center gap-2 rounded-lg bg-[#0D3166] px-4 py-2 text-sm font-semibold text-white hover:bg-[#1858A8] dark:bg-blue-600"
         >
           <PlusCircle className="h-4 w-4" />
           New Application
         </Link>
       </div>
 
-      <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-slate-200 bg-white p-4">
+      <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-slate-200 bg-white p-4 shadow-sm dark:border-slate-800 dark:bg-slate-900">
         <div className="relative w-full sm:w-72">
           <Search className="absolute left-3 top-2.5 h-4 w-4 text-slate-400" />
           <input
             value={search}
             onChange={(e) => setSearch(e.target.value)}
-            placeholder="Search by ID or applicant name..."
-            className="w-full rounded-lg border border-slate-300 py-1.5 pl-9 pr-3 text-sm focus:border-blue-500 focus:outline-none"
+            placeholder="Search by ID or name..."
+            className="w-full rounded-lg border border-slate-300 bg-white py-1.5 pl-9 pr-3 text-sm text-slate-900 focus:border-blue-500 focus:outline-none dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
           />
         </div>
 
         <div className="flex flex-wrap gap-1.5">
           {STATUS_FILTERS.map((st) => (
             <button
-              key={st}
+              key={st.key}
               type="button"
-              onClick={() => setStatusFilter(st)}
-              className={`rounded-lg px-2.5 py-1 text-xs font-medium ${
-                statusFilter === st
-                  ? 'bg-bank-navy text-white'
-                  : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
+              onClick={() => setStatusFilter(st.key)}
+              className={`rounded-lg px-3 py-1 text-xs font-semibold transition ${
+                statusFilter === st.key
+                  ? 'bg-[#0D3166] text-white dark:bg-blue-600'
+                  : 'bg-slate-100 text-slate-700 hover:bg-blue-50 dark:bg-slate-800 dark:text-slate-300 dark:hover:bg-slate-700'
               }`}
             >
-              {st === 'ALL' ? 'All' : st.replace(/_/g, ' ')}
+              {st.label}
             </button>
           ))}
         </div>
       </div>
 
       {isLoading ? (
-        <div className="rounded-xl border border-slate-200 bg-white p-8 text-center text-sm text-slate-500">
-          Loading applications...
+        <div className="rounded-xl border border-slate-200 bg-white p-8 text-center text-sm text-slate-500 dark:border-slate-800 dark:bg-slate-900 dark:text-slate-400">
+          Loading...
         </div>
       ) : (
-        <div className="overflow-hidden rounded-xl border border-slate-200 bg-white shadow-sm">
-          <table className="min-w-full divide-y divide-slate-200 text-left text-sm">
-            <thead className="bg-slate-50 text-xs font-semibold uppercase text-slate-500">
+        <div className="overflow-hidden rounded-xl border border-slate-200 bg-white shadow-sm dark:border-slate-800 dark:bg-slate-900">
+          <table className="min-w-full divide-y divide-slate-200 text-left text-sm dark:divide-slate-800">
+            <thead className="bg-slate-50 text-xs font-semibold uppercase text-slate-500 dark:bg-slate-800/60 dark:text-slate-400">
               <tr>
-                <th className="px-4 py-3">Application ID</th>
-                <th className="px-4 py-3">Applicant</th>
-                <th className="px-4 py-3">Loan Amount</th>
-                <th className="px-4 py-3">Outcome</th>
-                <th className="px-4 py-3">Action</th>
+                <th className="px-4 py-3">Application</th>
+                <th className="px-4 py-3">Documents</th>
+                <th className="px-4 py-3">Status</th>
+                <th className="px-4 py-3">Submitted</th>
+                <th className="px-4 py-3">Open</th>
               </tr>
             </thead>
-            <tbody className="divide-y divide-slate-100">
+            <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
               {filtered.map((app) => (
-                <tr key={app.id} className="hover:bg-slate-50">
-                  <td className="px-4 py-3 font-mono text-xs font-semibold text-slate-800">
-                    {app.id}
-                  </td>
+                <tr key={app.application_id} className="hover:bg-slate-50 dark:hover:bg-slate-800/40">
                   <td className="px-4 py-3">
-                    <div className="font-medium text-slate-900">
-                      {app.applicantDetails.fullName}
+                    <div className="font-semibold text-slate-900 dark:text-slate-100">
+                      {app.applicant_name || app.application_id}
                     </div>
-                    <div className="text-xs text-slate-500">
-                      Tax ID: {app.applicantDetails.maskedTaxId}
+                    <div className="font-mono text-xs text-slate-500 dark:text-slate-400">
+                      {app.application_id}
                     </div>
                   </td>
-                  <td className="px-4 py-3 text-slate-700">
-                    ${Number(app.applicantDetails.loanAmount).toLocaleString()}
+                  <td className="px-4 py-3 text-xs text-slate-600 dark:text-slate-400">
+                    <strong className="text-slate-800 dark:text-slate-200">
+                      {app.documents_uploaded?.length || 0}
+                    </strong>{' '}
+                    / 4
                   </td>
                   <td className="px-4 py-3">
                     <StatusBadge status={app.status} />
                   </td>
+                  <td className="px-4 py-3 text-xs text-slate-500 dark:text-slate-400">
+                    {new Date(app.submitted_at || app.created_at).toLocaleDateString()}
+                  </td>
                   <td className="px-4 py-3">
                     <Link
-                      to={`/applications/${app.id}`}
-                      className="text-xs font-semibold text-blue-600 hover:underline"
+                      to={`/applications/${app.application_id}`}
+                      className="text-xs font-semibold text-[#1858A8] hover:underline dark:text-blue-400"
                     >
-                      View Status & Pipeline →
+                      View Progress →
                     </Link>
                   </td>
                 </tr>
               ))}
               {filtered.length === 0 && (
                 <tr>
-                  <td colSpan={5} className="px-4 py-8 text-center text-sm text-slate-500">
-                    No applications match the current filter.
+                  <td colSpan={5} className="px-4 py-8 text-center text-sm text-slate-500 dark:text-slate-400">
+                    No applications found.
                   </td>
                 </tr>
               )}

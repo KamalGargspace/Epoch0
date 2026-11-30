@@ -1,12 +1,20 @@
 import { createContext, useContext, useEffect, useState } from 'react';
-import { fetchCurrentUser, switchDemoRole } from '../api/auth';
-import { USE_MOCKS } from '../api/client';
+import {
+  fetchCurrentUser,
+  loginWithGoogle,
+  logoutUser,
+  switchDemoRole,
+} from '../api/auth';
+import {
+  checkBackendHealth,
+  isMockMode,
+  setMockModeOverride,
+} from '../api/client';
 
 const AuthContext = createContext(null);
 
 export const ROLE_DEFAULT_ROUTE = {
   applicant: '/apply',
-  officer: '/review',
   reviewer: '/review',
   admin: '/admin',
 };
@@ -14,28 +22,66 @@ export const ROLE_DEFAULT_ROUTE = {
 export function AuthProvider({ children }) {
   const [user, setUser] = useState(null);
   const [loading, setLoading] = useState(true);
+  const [mockMode, setMockMode] = useState(isMockMode());
+  const [backendStatus, setBackendStatus] = useState('checking');
+
+  async function refreshSession() {
+    setLoading(true);
+    const activeMock = isMockMode();
+    setMockMode(activeMock);
+
+    if (!activeMock) {
+      checkBackendHealth()
+        .then(() => setBackendStatus('online'))
+        .catch(() => setBackendStatus('offline'));
+    } else {
+      setBackendStatus('mock');
+    }
+
+    try {
+      const current = await fetchCurrentUser();
+      setUser(current);
+    } catch {
+      setUser(null);
+    } finally {
+      setLoading(false);
+    }
+  }
 
   useEffect(() => {
-    let active = true;
-    fetchCurrentUser()
-      .then((u) => {
-        if (active) setUser(u);
-      })
-      .catch(() => {
-        if (active) setUser(null);
-      })
-      .finally(() => {
-        if (active) setLoading(false);
-      });
-    return () => {
-      active = false;
-    };
+    refreshSession();
   }, []);
 
   async function selectDemoRole(role) {
+    setMockModeOverride(true);
+    setMockMode(true);
+    setBackendStatus('mock');
     const nextUser = await switchDemoRole(role);
     setUser(nextUser);
     return nextUser;
+  }
+
+  async function toggleMockMode(enableMock) {
+    setMockModeOverride(enableMock);
+    await refreshSession();
+  }
+
+  async function signInWithGoogleToken(idToken) {
+    setMockModeOverride(false);
+    setMockMode(false);
+    const res = await loginWithGoogle(idToken);
+    setUser(res.user);
+    setBackendStatus('online');
+    return res.user;
+  }
+
+  async function signOut() {
+    await logoutUser().catch(() => null);
+    if (isMockMode()) {
+      setMockModeOverride(false);
+      setMockMode(false);
+    }
+    setUser(null);
   }
 
   return (
@@ -43,9 +89,13 @@ export function AuthProvider({ children }) {
       value={{
         user,
         loading,
-        isMockMode: USE_MOCKS,
+        isMockMode: mockMode,
+        backendStatus,
         selectDemoRole,
-        setUser,
+        toggleMockMode,
+        signInWithGoogleToken,
+        signOut,
+        refreshSession,
       }}
     >
       {children}
