@@ -147,7 +147,11 @@ export function CaseComparePage() {
 
   const matchedNamesCount = nameChecks.filter((n) => n.band === 'MATCH').length;
   const taxClaim = claims.find((c) => c.claim_type === 'TAX_ID');
+  const dobClaim = claims.find((c) => c.claim_type === 'DATE_OF_BIRTH');
+  const employerClaim = claims.find((c) => c.claim_type === 'EMPLOYER');
   const docsByType = Object.fromEntries((app.documents || []).map((d) => [d.doc_type, d]));
+  const slipIncomeDisplay =
+    incomeCheck?.salary_slip_annual ?? incomeCheck?.extracted_net_income ?? null;
 
   return (
     <div className="mx-auto max-w-6xl space-y-5">
@@ -211,7 +215,7 @@ export function CaseComparePage() {
           <div className="text-xs font-medium text-slate-500 dark:text-slate-400">Tax ID</div>
           <div className="mt-1 flex items-center gap-2">
             <span className="text-lg font-bold text-slate-900 dark:text-white">
-              {taxClaim?.claimed_value || 'Provided'}
+              {taxClaim?.claimed_value || app.masked_tax_id || 'Provided'}
             </span>
             {taxClaim && <ClaimPill status={taxClaim.status} />}
           </div>
@@ -231,8 +235,8 @@ export function CaseComparePage() {
             {incomeCheck && <ClaimPill status={incomeCheck.status} />}
           </div>
           <div className="mt-0.5 text-xs text-slate-500 dark:text-slate-400">
-            {incomeCheck?.salary_slip_annual != null
-              ? `Salary slip: $${Number(incomeCheck.salary_slip_annual).toLocaleString()}/yr`
+            {slipIncomeDisplay != null
+              ? `Salary slip: $${Number(slipIncomeDisplay).toLocaleString()}`
               : 'Awaiting salary slip check'}
           </div>
         </div>
@@ -349,6 +353,29 @@ export function CaseComparePage() {
               </div>
             )}
           </div>
+
+          {(dobClaim || employerClaim) && (
+            <div className="flex flex-wrap items-center gap-3 rounded-xl border border-slate-200 bg-white px-4 py-3 text-xs shadow-sm dark:border-slate-800 dark:bg-slate-900">
+              {dobClaim && (
+                <div className="flex items-center gap-2">
+                  <span className="text-slate-500 dark:text-slate-400">Date of Birth:</span>
+                  <strong className="text-slate-900 dark:text-slate-100">
+                    {dobClaim.claimed_value}
+                  </strong>
+                  <ClaimPill status={dobClaim.status} />
+                </div>
+              )}
+              {employerClaim && (
+                <div className="flex items-center gap-2">
+                  <span className="text-slate-500 dark:text-slate-400">Employer:</span>
+                  <strong className="text-slate-900 dark:text-slate-100">
+                    {employerClaim.claimed_value}
+                  </strong>
+                  <ClaimPill status={employerClaim.status} />
+                </div>
+              )}
+            </div>
+          )}
 
           {report.summary && (
             <div className="rounded-xl border border-slate-200 bg-white p-4 text-xs text-slate-700 shadow-sm dark:border-slate-800 dark:bg-slate-900 dark:text-slate-300">
